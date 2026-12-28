@@ -2257,7 +2257,7 @@ new file mode 100644
 index 0000000..dfa0efc
 --- /dev/null
 +++ b/src/pc/wii/wii_main.c
-@@ -0,0 +1,343 @@
+@@ -0,0 +1,358 @@
 +/* Punto de entrada Wii: video, SD/USB, lanzador (busca la ROM, extrae assets con barra de progreso)
 + * y luego arranca el juego (main_func de pc_main.c).
 + *
@@ -2533,21 +2533,30 @@ index 0000000..dfa0efc
 +    return false;
 +}
 +
-+/* Cada raiz (sd:, usb:, fat:) se recorre: raiz, apps/<cualquiera>/ */
-+static bool scan_root(const char *root) {
-+    char d[300];
-+    snprintf(d, sizeof(d), "%s/apps", root);
-+    DIR *dp = opendir(d);
-+    if (dp) {
-+        struct dirent *e;
-+        while ((e = readdir(dp))) {
-+            if (e->d_name[0] == '.') continue;
-+            snprintf(d, sizeof(d), "%s/apps/%s", root, e->d_name);
-+            if (try_dir(d)) { closedir(dp); return true; }
-+        }
-+        closedir(dp);
++/* Busca en la raiz, carpetas directas y apps/<carpeta>.
++ * USB1/USB2 mostrado por un loader identifica el dispositivo/velocidad;
++ * libfat expone el almacenamiento USB de Wii como "usb1:/", no "usb1:/". */
++static bool scan_children(const char *parent) {
++    char path[300];
++    DIR *dp = opendir(parent);
++    if (!dp) return false;
++    struct dirent *e;
++    while ((e = readdir(dp))) {
++        if (e->d_name[0] == '.') continue;
++        snprintf(path, sizeof(path), "%s/%s", parent, e->d_name);
++        if (try_dir(path)) { closedir(dp); return true; }
 +    }
-+    return try_dir(root);
++    closedir(dp);
++    return false;
++}
++
++static bool scan_root(const char *root) {
++    char apps[300];
++    if (try_dir(root)) return true;
++    if (scan_children(root)) return true; /* por ejemplo usb1:/SM64Wii/ */
++    snprintf(apps, sizeof(apps), "%s/apps", root);
++    if (try_dir(apps)) return true;
++    return scan_children(apps);           /* por ejemplo usb1:/apps/SM64Wii/ */
 +}
 +
 +static char argv0_copy[256];
@@ -2563,7 +2572,7 @@ index 0000000..dfa0efc
 +        if (try_dir(dir)) return true;
 +    }
 +    if (try_dir(".")) return true;                      /* carpeta de trabajo actual */
-+    static const char *roots[] = { "sd:", "usb:", "fat:", "fat3:", "fat4:", "sd2:", "usb2:" };
++    static const char *roots[] = { "sd:", "usb1:" };
 +    for (unsigned i = 0; i < sizeof(roots) / sizeof(roots[0]); i++)
 +        if (scan_root(roots[i])) return true;
 +    return false;
@@ -2582,14 +2591,20 @@ index 0000000..dfa0efc
 +    wii_video_init();
 +    printf("\x1b[2;0H");
 +    printf("  Super Mario 64 - Wii (homebrew)\n  -------------------------------\n\n");
-+    /* fatInitDefault() inicializa la interfaz FAT predeterminada (normalmente SD).
-+       La unidad USB necesita montarse explicitamente: buscar "usb:" no basta. */
++    /* SD y USB son interfaces distintas. libfat registra el USB de Wii como
++       "usb1:/" mediante __io_usbstorage; no existe un prefijo usb1: separado.
++       Reintenta el montaje por si el dispositivo tarda en inicializarse. */
 +    bool sd_mounted = fatInitDefault();
-+    bool usb_mounted = fatMountSimple("usb", &__io_usbstorage);
++    bool usb_mounted = false;
++    for (int attempt = 0; attempt < 6 && !usb_mounted; attempt++) {
++        fatUnmount("usb1:/");
++        usb_mounted = fatMountSimple("usb1", &__io_usbstorage);
++        if (!usb_mounted) usleep(500000);
++    }
 +    if (!sd_mounted && !usb_mounted)
-+        wii_fatal(T("Could not mount SD or USB storage. Check the device and FAT32 format.",
-+                    "No se pudo montar SD ni USB. Comprueba el dispositivo y el formato FAT32."));
-+    printf("  SD: %s | USB: %s\\n", sd_mounted ? "mounted" : "not found",
++        wii_fatal(T("Could not mount SD or USB storage. Check USB port, device and FAT32 format.",
++                    "No se pudo montar SD ni USB. Comprueba el puerto, dispositivo y formato FAT32."));
++    printf("  SD: %s | USB (usb1:/): %s\n", sd_mounted ? "mounted" : "not found",
 +           usb_mounted ? "mounted" : "not found");
 +    if (!goto_app_dir(argc > 0 ? argv[0] : NULL)) missing_table();
 +    lang_es = -1;   /* relee lang.txt ahora que estamos en la carpeta de la app */
