@@ -358,25 +358,22 @@ static bool pick_assets(const char *root, const char *initial) {
         bool redraw = true;
         for (;;) {
             if (redraw) {
+                /* Mantener la consola original de Wii: sin HUD ni fondo personalizado. */
                 printf("\x1b[2J\x1b[H");
-                /* Bandas de blanco a azul claro; texto negro de alto contraste. */
-                for (int band = 0; band < 3; band++) {
-                    printf("\x1b[30;%dm", band == 0 ? 47 : (band == 1 ? 106 : 104));
-                    for (int col = 0; col < 80; col++) putchar(' ');
-                    printf("\x1b[0m\n");
-                }
-                printf("\x1b[30;47m  SUPER MARIO 64 - WII | SELECCIONAR assets.tbl\n");
-                printf("  Unidad: %s\n  Carpeta: %s\n", root, dir);
+                printf("  Super Mario 64 - Wii (homebrew)\n");
+                printf("  -------------------------------\n\n");
+                printf("  Seleccionar assets.tbl\n");
+                printf("  Unidad: %s\n  Carpeta: %s\n\n", root, dir);
                 printf("  A: abrir/elegir   B: volver   +: cambiar SD/USB\n\n");
                 int end = first + PICK_VISIBLE;
                 if (end > count) end = count;
                 for (int i = first; i < end; i++) {
                     char label[160];
                     snprintf(label, sizeof(label), "%s %s", entries[i].is_dir ? "[CARPETA]" : "[ARCHIVO]", entries[i].name);
-                    printf(i == selected ? "\x1b[30;106m  > %-72.72s\x1b[0m\n" : "\x1b[30;47m    %-72.72s\x1b[0m\n", label);
+                    printf(i == selected ? "  > %s\n" : "    %s\n", label);
                 }
-                if (!count) printf("\x1b[30;47m  No hay carpetas ni assets.tbl aqui.\x1b[0m\n");
-                printf("\x1b[30;47m\n  Selecciona el archivo assets.tbl para continuar.\x1b[0m\n");
+                if (!count) printf("  No hay carpetas ni assets.tbl aqui.\n");
+                printf("\n  Selecciona el archivo assets.tbl para continuar.\n");
                 fflush(stdout); redraw = false;
             }
             WPAD_ScanPads(); PAD_ScanPads();
