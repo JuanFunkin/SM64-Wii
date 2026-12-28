@@ -118,13 +118,40 @@ struct Ent { uint32_t kind, addr, size, addr2, src, pos, name_off; };
 
 static uint8_t *tbl; static uint32_t tbl_count; static const char *tbl_names;
 
+static bool copy_file(const char *src, const char *dst) {
+    FILE *in = fopen(src, "rb");
+    if (!in) return false;
+    FILE *out = fopen(dst, "wb");
+    if (!out) { fclose(in); return false; }
+    uint8_t buf[8192];
+    size_t n;
+    bool ok = true;
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) { ok = false; break; }
+    }
+    if (ferror(in)) ok = false;
+    fclose(in);
+    if (fclose(out) != 0) ok = false;
+    return ok;
+}
+
 static void load_table(void) {
-    FILE *f = fopen("assets.tbl", "rb");
+    /* Usa primero la copia guardada con los recursos extraidos. */
+    const char *table_path = "extracted/assets.tbl";
+    FILE *f = fopen(table_path, "rb");
+    bool cached = f != NULL;
+    if (!f) {
+        table_path = "assets.tbl";
+        f = fopen(table_path, "rb");
+    }
     if (!f) missing_table();
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
-    tbl = malloc(n);
-    if (!tbl || fread(tbl, 1, n, f) != (size_t) n) wii_fatal(T("Could not read assets.tbl", "No se pudo leer assets.tbl"));
+    if (n < 12) wii_fatal(T("Truncated assets.tbl", "assets.tbl incompleto"));
+    tbl = malloc((size_t)n);
+    if (!tbl || fread(tbl, 1, (size_t)n, f) != (size_t)n) wii_fatal(T("Could not read assets.tbl", "No se pudo leer assets.tbl"));
     fclose(f);
+    if (!cached && !copy_file("assets.tbl", "extracted/assets.tbl"))
+        printf("%s\\n", T("Warning: could not cache assets.tbl.", "Aviso: no se pudo guardar una copia de assets.tbl."));
     if (memcmp(tbl, "SMA2", 4) != 0) wii_fatal(T("Invalid assets.tbl", "assets.tbl invalido"));
     if (n < 12) wii_fatal(T("Truncated assets.tbl", "assets.tbl incompleto"));
     tbl_count = rd32(tbl + 4);
@@ -154,7 +181,19 @@ static bool assets_ready(void) {
     fclose(f);
     char want[32];
     snprintf(want, sizeof(want), "SMA2 %u", (unsigned) tbl_count);
-    return strcmp(buf, want) == 0;
+    if (strcmp(buf, want) != 0) return false;
+
+    /* Verifica todos los recursos antes de omitir la extracción. */
+    for (uint32_t i = 0; i < tbl_count; i++) {
+        struct Ent e = get_ent(i);
+        char path[300];
+        struct stat st;
+        ent_path(&e, path, sizeof(path));
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) ||
+            (uint64_t)st.st_size != (uint64_t)e.size)
+            return false;
+    }
+    return true;
 }
 
 static uint8_t *load_rom(size_t *len) {
@@ -261,8 +300,11 @@ static char tried[512];
 
 static bool has_table(const char *dir) {
     char p[300];
-    snprintf(p, sizeof(p), "%s/assets.tbl", dir);
+    snprintf(p, sizeof(p), "%s/extracted/assets.tbl", dir);
     FILE *f = fopen(p, "rb");
+    if (f) { fclose(f); return true; }
+    snprintf(p, sizeof(p), "%s/assets.tbl", dir);
+    f = fopen(p, "rb");
     if (f) { fclose(f); return true; }
     return false;
 }
