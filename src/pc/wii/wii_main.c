@@ -364,7 +364,7 @@ static bool pick_assets(const char *root, const char *initial) {
                 printf("  -------------------------------\n\n");
                 printf("  Seleccionar assets.tbl\n");
                 printf("  Unidad: %s\n  Carpeta: %s\n\n", root, dir);
-                printf("  A: abrir/elegir   B: volver   +: cambiar SD/USB\n\n");
+                printf(!strcmp(root, "usb:/") ? "  A: abrir/elegir   B: volver   +: cambiar a SD\n\n" : "  A: abrir/elegir   B: volver\n\n");
                 int end = first + PICK_VISIBLE;
                 if (end > count) end = count;
                 for (int i = first; i < end; i++) {
@@ -392,8 +392,8 @@ static bool pick_assets(const char *root, const char *initial) {
                 if (slash && slash > dir + 3) *slash = 0;
                 else snprintf(dir, sizeof(dir), "%s", root);
                 break;
-            } else if ((wd & WPAD_BUTTON_PLUS) || (pd & PAD_BUTTON_START)) {
-                return false; /* main() prueba la otra unidad montada */
+            } else if (!strcmp(root, "usb:/") && ((wd & WPAD_BUTTON_PLUS) || (pd & PAD_BUTTON_START))) {
+                return false; /* desde USB, main() abre el selector SD */
             } else if ((wd & WPAD_BUTTON_A) || (pd & PAD_BUTTON_A)) {
                 if (count == 0) continue;
                 char next[384];
@@ -436,8 +436,8 @@ int main(int argc, char **argv) {
            usb_mounted ? "mounted" : "not found");
     if (!goto_app_dir(argc > 0 ? argv[0] : NULL)) {
         bool selected = false;
-        if (sd_mounted) selected = pick_assets("sd:/", "sd:/");
-        if (!selected && usb_mounted) selected = pick_assets("usb:/", "usb:/");
+        if (usb_mounted) selected = pick_assets("usb:/", "usb:/");
+        if (!selected && sd_mounted) selected = pick_assets("sd:/", "sd:/");
         if (!selected) missing_table();
     }
     lang_es = -1;   /* relee lang.txt ahora que estamos en la carpeta de la app */
