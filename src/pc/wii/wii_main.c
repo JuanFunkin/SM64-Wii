@@ -4,6 +4,7 @@
  * Carpetas junto a boot.dol:  sm64/ (la ROM, cualquier nombre/formato), extracted/ (assets), saves/ (partidas). */
 #include <gccore.h>
 #include <fat.h>
+#include <ogc/usbstorage.h>
 #include <malloc.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -125,8 +126,13 @@ static void load_table(void) {
     if (!tbl || fread(tbl, 1, n, f) != (size_t) n) wii_fatal(T("Could not read assets.tbl", "No se pudo leer assets.tbl"));
     fclose(f);
     if (memcmp(tbl, "SMA2", 4) != 0) wii_fatal(T("Invalid assets.tbl", "assets.tbl invalido"));
+    if (n < 12) wii_fatal(T("Truncated assets.tbl", "assets.tbl incompleto"));
     tbl_count = rd32(tbl + 4);
-    tbl_names = (const char *) tbl + rd32(tbl + 8);
+    uint32_t names_off = rd32(tbl + 8);
+    if (tbl_count > (uint32_t)((n - 12) / TBL_ENTRY) ||
+        names_off < 12 + tbl_count * TBL_ENTRY || names_off > (uint32_t)n)
+        wii_fatal(T("Invalid assets.tbl offsets", "Desplazamientos invalidos en assets.tbl"));
+    tbl_names = (const char *) tbl + names_off;
 }
 
 static struct Ent get_ent(uint32_t i) {
@@ -136,7 +142,8 @@ static struct Ent get_ent(uint32_t i) {
 }
 
 static void ent_path(const struct Ent *e, char *out, size_t n) {
-    snprintf(out, n, "extracted/%s.bin", tbl_names + e->name_off);
+    const char *name = tbl_names + e->name_off;
+    snprintf(out, n, "extracted/%s.bin", name);
 }
 
 static bool assets_ready(void) {
@@ -226,14 +233,24 @@ static void load_all(void) {
         if (!f) wii_fatal(T("Missing %s (delete the extracted folder to rebuild it).", "Falta %s (borra la carpeta extracted para regenerarla)."), path);
         if (e.kind == 0) {
             if (fread((void *) e.addr, 1, e.size, f) != e.size) wii_fatal(T("Corrupt file: %s", "Archivo corrupto: %s"), path);
-        } else {                                   /* skybox: mosaicos + tabla de 80 punteros */
-            uint32_t tiles = e.size - 80 * 4;
+        } else {                                   /* skybox: mosaicos + tabla de 80 offsets */
+            uint32_t tiles;
             uint8_t tab[80 * 4];
-            if (fread((void *) e.addr, 1, tiles, f) != tiles || fread(tab, 1, sizeof(tab), f) != sizeof(tab))
-                wii_fatal(T("Corrupt file: %s", "Archivo corrupto: %s"), path);
-            uint32_t base = rd32(tab);
+            uint32_t base;
             const uint8_t **list = (const uint8_t **) e.addr2;
-            for (int k = 0; k < 80; k++) list[k] = (const uint8_t *) e.addr + (rd32(tab + k * 4) - base);
+            if (e.size < sizeof(tab) || !e.addr || !e.addr2)
+                wii_fatal(T("Invalid skybox entry: %s", "Entrada skybox invalida: %s"), path);
+            tiles = e.size - sizeof(tab);
+            if (fread((void *) e.addr, 1, tiles, f) != tiles ||
+                fread(tab, 1, sizeof(tab), f) != sizeof(tab))
+                wii_fatal(T("Corrupt file: %s", "Archivo corrupto: %s"), path);
+            base = rd32(tab);
+            for (int k = 0; k < 80; k++) {
+                uint32_t off = rd32(tab + k * 4);
+                if (off < base || (uint64_t)(off - base) >= tiles)
+                    wii_fatal(T("Invalid skybox pointer table: %s", "Tabla de punteros skybox invalida: %s"), path);
+                list[k] = (const uint8_t *) e.addr + (off - base);
+            }
         }
         fclose(f);
         bar(T("Loading         ", "Cargando       "), (int) i + 1, (int) tbl_count);
@@ -305,7 +322,15 @@ int main(int argc, char **argv) {
     wii_video_init();
     printf("\x1b[2;0H");
     printf("  Super Mario 64 - Wii (homebrew)\n  -------------------------------\n\n");
-    if (!fatInitDefault()) wii_fatal(T("Could not mount the SD/USB.", "No se pudo montar la SD/USB."));
+    /* fatInitDefault() inicializa la interfaz FAT predeterminada (normalmente SD).
+       La unidad USB necesita montarse explicitamente: buscar "usb:" no basta. */
+    bool sd_mounted = fatInitDefault();
+    bool usb_mounted = fatMountSimple("usb", &__io_usbstorage);
+    if (!sd_mounted && !usb_mounted)
+        wii_fatal(T("Could not mount SD or USB storage. Check the device and FAT32 format.",
+                    "No se pudo montar SD ni USB. Comprueba el dispositivo y el formato FAT32."));
+    printf("  SD: %s | USB: %s\\n", sd_mounted ? "mounted" : "not found",
+           usb_mounted ? "mounted" : "not found");
     if (!goto_app_dir(argc > 0 ? argv[0] : NULL)) missing_table();
     lang_es = -1;   /* relee lang.txt ahora que estamos en la carpeta de la app */
     mkdir("sm64", 0777); mkdir("extracted", 0777); mkdir("saves", 0777);
