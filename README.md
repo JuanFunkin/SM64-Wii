@@ -119,7 +119,8 @@ Dolphin does not pass the app's path when a `.dol` is opened directly, so the ap
 
 ## Debug log
 
-To help with bug reports, create an empty file named `debug.txt` next to `boot.dol`. The app then writes `log.txt` (render statistics and the draw calls of a few frames) in the same folder.
+The app writes a `log.txt` next to `boot.dol`... (render statistics, draw calls of a few frames, audio buffer status). Please attach it to bug reports.
+To disable it, create an empty file named `nolog.txt` in the same folder.
 
 ## Known limitations
 

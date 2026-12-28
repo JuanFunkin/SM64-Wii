@@ -92,17 +92,21 @@ static bool dbg_verbose;
 static unsigned dbg_n2d, dbg_n3d, dbg_ntex;
 
 static void dbg_open(void) {
-    FILE *f = fopen("debug.txt", "rb");
-    dbg_state = f != NULL;
-    if (f) { fclose(f); dbg = fopen("log.txt", "w"); if (!dbg) dbg_state = 0; }
+    FILE *f = fopen("nolog.txt", "rb");      /* crea nolog.txt para desactivar el registro */
+    dbg_state = f == NULL;
+    if (f) fclose(f);
+    if (dbg_state) { dbg = fopen("log.txt", "w"); if (!dbg) dbg_state = 0; }
     if (dbg) fprintf(dbg, "debug log: logical %ux%u widescreen=%d\n", (unsigned) wii_logical_w, (unsigned) wii_logical_h, (int) wii_widescreen);
 }
 
 static void dbg_end_frame(void) {
     if (dbg_state < 0) dbg_open();
     if (dbg_state <= 0) return;
-    if ((dbg_frame % 60) == 0 && dbg_bytes < 300000)
-        dbg_bytes += fprintf(dbg, "frame %u: draws=%u ortho=%u persp=%u verts=%u\n", dbg_frame, dbg_draws, dbg_ortho, dbg_persp, dbg_verts);
+    if ((dbg_frame % 60) == 0 && dbg_bytes < 700000) {
+        unsigned under, drop;
+        wii_audio_stats(&under, &drop);
+        dbg_bytes += fprintf(dbg, "frame %u: draws=%u 2D=%u 3D=%u verts=%u | audio fill=%d underruns=%u drops=%u\n", dbg_frame, dbg_draws, dbg_ortho, dbg_persp, dbg_verts, wii_audio_fill(), under, drop);
+    }
     dbg_draws = dbg_ortho = dbg_persp = dbg_verts = 0;
     dbg_frame++;
     dbg_verbose = (dbg_frame % 300) < 2;      /* 2 cuadros seguidos cada 10 s: detalle de cada dibujo */
@@ -110,6 +114,7 @@ static void dbg_end_frame(void) {
     if (dbg_frame % 120 == 0) fflush(dbg);
 }
 
+static bool tex_dirty;
 #define MAX_GARBAGE 4096
 static void *garbage[MAX_GARBAGE];
 static int num_garbage;
@@ -147,8 +152,8 @@ static void upload_texture(const uint8_t *rgba, int w, int h) {
         }
     }
     DCFlushRange(t->data, size);
-    GX_InvalidateTexAll();
-    if (dbg_state > 0 && dbg_ntex < 700 && dbg_bytes < 300000) {
+    tex_dirty = true;
+    if (dbg_state > 0 && dbg_ntex < 1800 && dbg_bytes < 700000) {
         unsigned long asum = 0, csum = 0;
         for (int i = 0; i < w * h; i++) { asum += rgba[i * 4 + 3]; csum += rgba[i * 4] + rgba[i * 4 + 1] + rgba[i * 4 + 2]; }
         dbg_bytes += fprintf(dbg, " tex id=%u %dx%d alpha_sum=%lu rgb_sum=%lu\n", (unsigned) cur_tex[cur_tile], w, h, asum, csum);
@@ -432,11 +437,12 @@ static void draw_triangles(float buf[], size_t len, size_t num_tris) {
             for (int c = 0; c < comps; c++)
                 if (buf[i * nf + p->off_in[k] + c] != buf[p->off_in[k] + c]) { varying[k] = true; break; }
 
+    if (tex_dirty) { GX_InvalidateTexAll(); tex_dirty = false; }
     struct DrawCfg cfg;
     setup_draw(p, buf, varying, &cfg, cc->opt_texture_edge);
     if (dbg_state > 0) {
         dbg_draws++; dbg_verts += (unsigned) nv; if (ortho) dbg_ortho++; else dbg_persp++;
-        if ((dbg_verbose || (ortho ? dbg_n2d++ < 60 : dbg_n3d++ < 20)) && dbg_bytes < 300000)
+        if ((dbg_verbose || (ortho ? dbg_n2d++ < 60 : dbg_n3d++ < 20)) && dbg_bytes < 700000)
             dbg_bytes += fprintf(dbg, " draw %s nv=%u cc=%06x alpha=%d edge=%d fog=%d in=%d tex=%u/%u zt=%d zm=%d ua=%d p0=(%.3f %.3f %.3f %.3f)\n",
                 ortho ? "2D" : "3D", (unsigned) nv, (unsigned) p->shader_id, cc->opt_alpha, cc->opt_texture_edge, cc->opt_fog,
                 cc->num_inputs, cc->used_textures[0] ? (unsigned) cur_tex[0] : 0u, cc->used_textures[1] ? (unsigned) cur_tex[1] : 0u,
@@ -445,7 +451,8 @@ static void draw_triangles(float buf[], size_t len, size_t num_tris) {
 
     /* sin prueba de profundidad tampoco se escribe profundidad (como el RDP sin G_ZBUFFER) */
     GX_SetZMode(depth_test ? GX_TRUE : GX_FALSE, GX_LEQUAL, (depth_test && depth_mask) ? GX_TRUE : GX_FALSE);
-    GX_SetCoPlanar(zmode_decal ? GX_ENABLE : GX_DISABLE);
+    GX_SetCoPlanar(GX_DISABLE);
+    const float bias = zmode_decal ? 0.9985f : 1.0f;   /* decal: un poco mas cerca, sin mover x/w ni y/w */
     load_projection();
 
     GX_Begin(GX_TRIANGLES, GX_VTXFMT0, (u16) nv);
@@ -461,7 +468,7 @@ static void draw_triangles(float buf[], size_t len, size_t num_tris) {
             float W = 100.0f + zc * 10.0f;
             GX_Position3f32(v[0] / w * W, v[1] / w * W, -W);
         } else {
-            GX_Position3f32(v[0], v[1], -v[3]);
+            GX_Position3f32(v[0] * bias, v[1] * bias, -v[3] * bias);
         }
         if (cfg.chan0_in >= 0) {
             const float *c = v + p->off_in[cfg.chan0_in];
@@ -515,7 +522,6 @@ static void rapi_start_frame(void) {
     GX_SetScissor(0, 0, 640, 480);
     GX_SetColorUpdate(GX_TRUE);
     GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
-    GX_InvalidateTexAll();
 }
 static void rapi_end_frame(void) {}
 static void rapi_finish_render(void) {}

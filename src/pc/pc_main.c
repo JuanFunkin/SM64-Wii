@@ -90,13 +90,21 @@ void produce_one_frame(void) {
     u32 num_audio_samples = samples_left < audio_api->get_desired_buffered() ? SAMPLES_HIGH : SAMPLES_LOW;
     //printf("Audio samples: %d %u\n", samples_left, num_audio_samples);
 #ifdef TARGET_WII
-    s16 audio_buffer[SAMPLES_HIGH * 2 * 3];
-    int num_bufs = samples_left < 1100 ? 3 : 2;   /* si la cola de audio se vacia, genera de mas */
+    {
+        /* Wii: el audio se genera segun lo que falta en la cola (tiempo real), no uno fijo por cuadro:
+           si el video se atrasa, se generan mas bloques para que el sonido no se corte. */
+        s16 audio_buffer[SAMPLES_HIGH * 2];
+        int target = audio_api->get_desired_buffered();
+        int made = 0;
+        while (made < 6 && audio_api->buffered() < target) {
+            create_next_audio_buffer(audio_buffer, 528);
+            audio_api->play((u8 *)audio_buffer, 528 * 4);
+            made++;
+        }
+    }
 #else
     s16 audio_buffer[SAMPLES_HIGH * 2 * 2];
-    int num_bufs = 2;
-#endif
-    for (int i = 0; i < num_bufs; i++) {
+    for (int i = 0; i < 2; i++) {
         /*if (audio_cnt-- == 0) {
             audio_cnt = 2;
         }
@@ -104,7 +112,8 @@ void produce_one_frame(void) {
         create_next_audio_buffer(audio_buffer + i * (num_audio_samples * 2), num_audio_samples);
     }
     //printf("Audio samples before submitting: %d\n", audio_api->buffered());
-    audio_api->play((u8 *)audio_buffer, num_bufs * num_audio_samples * 4);
+    audio_api->play((u8 *)audio_buffer, 2 * num_audio_samples * 4);
+#endif
     
     gfx_end_frame();
 }

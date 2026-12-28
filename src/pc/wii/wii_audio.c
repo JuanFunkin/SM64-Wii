@@ -15,6 +15,7 @@ static uint8_t *dma[2];
 static int cur;
 
 static uint32_t fill(void) { return wr - rd; }
+static volatile uint32_t stat_under, stat_drop;
 
 static void voice_cb(AESNDPB *pb, uint32_t state) {
     if (state != VOICE_STATE_STREAM) return;
@@ -29,6 +30,7 @@ static void voice_cb(AESNDPB *pb, uint32_t state) {
         rd += DMA_SAMPLES;
     } else {
         memset(out, 0, DMA_SAMPLES * 4);   /* sin datos suficientes: silencio, sin consumir (evita cortes a medias) */
+        stat_under++;
     }
     DCFlushRange(out, DMA_SAMPLES * 4);
     AESND_SetVoiceBuffer(pb, out, DMA_SAMPLES * 4);
@@ -59,11 +61,12 @@ static bool wii_audio_init(void) {
 static int wii_audio_buffered(void) { return (int) fill(); }
 static int wii_audio_desired(void) { return 2200; }
 int wii_audio_fill(void) { return (int) fill(); }
+void wii_audio_stats(unsigned *under, unsigned *drop) { *under = stat_under; *drop = stat_drop; }
 
 static void wii_audio_play(const uint8_t *buf, size_t len) {
     const int16_t *s = (const int16_t *) buf;
     size_t n = len / 4;
-    if (fill() + n > RING_SAMPLES) return;          /* sin espacio: descarta */
+    if (fill() + n > RING_SAMPLES) { stat_drop++; return; }          /* sin espacio: descarta */
     for (size_t i = 0; i < n; i++) {
         uint32_t p = (wr + i) % RING_SAMPLES;
         ring[p * 2] = s[i * 2];
