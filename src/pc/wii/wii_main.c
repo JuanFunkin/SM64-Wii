@@ -275,7 +275,7 @@ static bool try_dir(const char *dir) {
 
 /* Busca en la raiz, carpetas directas y apps/<carpeta>.
  * USB1/USB2 mostrado por un loader identifica el dispositivo/velocidad;
- * libfat expone el almacenamiento USB de Wii como "usb1:/", no "usb1:/". */
+ * libfat expone el almacenamiento USB de Wii como "usb:/", no "usb:/". */
 static bool scan_children(const char *parent) {
     char path[300];
     DIR *dp = opendir(parent);
@@ -293,10 +293,10 @@ static bool scan_children(const char *parent) {
 static bool scan_root(const char *root) {
     char apps[300];
     if (try_dir(root)) return true;
-    if (scan_children(root)) return true; /* por ejemplo usb1:/SM64Wii/ */
+    if (scan_children(root)) return true; /* por ejemplo usb:/SM64Wii/ */
     snprintf(apps, sizeof(apps), "%s/apps", root);
     if (try_dir(apps)) return true;
-    return scan_children(apps);           /* por ejemplo usb1:/apps/SM64Wii/ */
+    return scan_children(apps);           /* por ejemplo usb:/apps/SM64Wii/ */
 }
 
 static char argv0_copy[256];
@@ -312,10 +312,101 @@ static bool goto_app_dir(const char *argv0) {
         if (try_dir(dir)) return true;
     }
     if (try_dir(".")) return true;                      /* carpeta de trabajo actual */
-    static const char *roots[] = { "sd:", "usb1:" };
+    static const char *roots[] = { "sd:", "usb:" };
     for (unsigned i = 0; i < sizeof(roots) / sizeof(roots[0]); i++)
         if (scan_root(roots[i])) return true;
     return false;
+}
+
+/* Selector manual: permite localizar assets.tbl en SD o USB si falla la deteccion. */
+#define PICK_MAX 96
+#define PICK_VISIBLE 14
+struct PickEntry { char name[128]; bool is_dir; };
+
+static bool pick_join(char *out, size_t cap, const char *base, const char *name) {
+    size_t len = strlen(base);
+    int n = snprintf(out, cap, "%s%s%s", base,
+                     (len && base[len - 1] == '/') ? "" : "/", name);
+    return n > 0 && (size_t)n < cap;
+}
+
+static bool pick_assets(const char *root, const char *initial) {
+    char dir[256];
+    snprintf(dir, sizeof(dir), "%s", initial ? initial : root);
+    for (;;) {
+        struct PickEntry entries[PICK_MAX];
+        int count = 0, selected = 0, first = 0;
+        DIR *dp = opendir(dir);
+        if (!dp) return false;
+        struct dirent *de;
+        while ((de = readdir(dp)) && count < PICK_MAX) {
+            if (!strcmp(de->d_name, ".")) continue;
+            if (de->d_name[0] == '.' && strcmp(de->d_name, "..")) continue;
+            char full[384]; struct stat st;
+            if (!pick_join(full, sizeof(full), dir, de->d_name)) continue;
+            if (stat(full, &st) != 0) continue;
+            bool isdir = S_ISDIR(st.st_mode);
+            if (!isdir && strcmp(de->d_name, "assets.tbl")) continue;
+            snprintf(entries[count].name, sizeof(entries[count].name), "%s", de->d_name);
+            entries[count].is_dir = isdir;
+            count++;
+        }
+        closedir(dp);
+        for (int i = 0; i < count; i++) if (!strcmp(entries[i].name, "..")) {
+            struct PickEntry t = entries[0]; entries[0] = entries[i]; entries[i] = t; break;
+        }
+        bool redraw = true;
+        for (;;) {
+            if (redraw) {
+                printf("\x1b[2J\x1b[H");
+                /* Bandas de blanco a azul claro; texto negro de alto contraste. */
+                for (int band = 0; band < 3; band++) {
+                    printf("\x1b[30;%dm", band == 0 ? 47 : (band == 1 ? 106 : 104));
+                    for (int col = 0; col < 80; col++) putchar(' ');
+                    printf("\x1b[0m\n");
+                }
+                printf("\x1b[30;47m  SUPER MARIO 64 - WII | SELECCIONAR assets.tbl\n");
+                printf("  Unidad: %s\n  Carpeta: %s\n", root, dir);
+                printf("  A: abrir/elegir   B: volver   +: cambiar SD/USB\n\n");
+                int end = first + PICK_VISIBLE;
+                if (end > count) end = count;
+                for (int i = first; i < end; i++) {
+                    char label[160];
+                    snprintf(label, sizeof(label), "%s %s", entries[i].is_dir ? "[CARPETA]" : "[ARCHIVO]", entries[i].name);
+                    printf(i == selected ? "\x1b[30;106m  > %-72.72s\x1b[0m\n" : "\x1b[30;47m    %-72.72s\x1b[0m\n", label);
+                }
+                if (!count) printf("\x1b[30;47m  No hay carpetas ni assets.tbl aqui.\x1b[0m\n");
+                printf("\x1b[30;47m\n  Selecciona el archivo assets.tbl para continuar.\x1b[0m\n");
+                fflush(stdout); redraw = false;
+            }
+            WPAD_ScanPads(); PAD_ScanPads();
+            u32 wd = WPAD_ButtonsDown(0), pd = PAD_ButtonsDown(0);
+            if ((wd & WPAD_BUTTON_UP) || (pd & PAD_BUTTON_UP)) {
+                if (selected > 0) selected--;
+                if (selected < first) first = selected;
+                redraw = true;
+            } else if ((wd & WPAD_BUTTON_DOWN) || (pd & PAD_BUTTON_DOWN)) {
+                if (selected + 1 < count) selected++;
+                if (selected >= first + PICK_VISIBLE) first = selected - PICK_VISIBLE + 1;
+                redraw = true;
+            } else if ((wd & WPAD_BUTTON_B) || (pd & PAD_BUTTON_B)) {
+                if (!strcmp(dir, root)) return false;
+                char *slash = strrchr(dir, '/');
+                if (slash && slash > dir + 3) *slash = 0;
+                else snprintf(dir, sizeof(dir), "%s", root);
+                break;
+            } else if ((wd & WPAD_BUTTON_PLUS) || (pd & PAD_BUTTON_START)) {
+                return false; /* main() prueba la otra unidad montada */
+            } else if ((wd & WPAD_BUTTON_A) || (pd & PAD_BUTTON_A)) {
+                if (count == 0) continue;
+                char next[384];
+                if (!pick_join(next, sizeof(next), dir, entries[selected].name)) continue;
+                if (entries[selected].is_dir) { snprintf(dir, sizeof(dir), "%s", next); break; }
+                if (!strcmp(entries[selected].name, "assets.tbl") && chdir(dir) == 0) return true;
+            }
+            VIDEO_WaitVSync();
+        }
+    }
 }
 
 static void missing_table(void) {
@@ -332,21 +423,26 @@ int main(int argc, char **argv) {
     printf("\x1b[2;0H");
     printf("  Super Mario 64 - Wii (homebrew)\n  -------------------------------\n\n");
     /* SD y USB son interfaces distintas. libfat registra el USB de Wii como
-       "usb1:/" mediante __io_usbstorage; no existe un prefijo usb1: separado.
+       "usb:/" mediante __io_usbstorage; no existe un prefijo usb: separado.
        Reintenta el montaje por si el dispositivo tarda en inicializarse. */
     bool sd_mounted = fatInitDefault();
     bool usb_mounted = false;
     for (int attempt = 0; attempt < 6 && !usb_mounted; attempt++) {
-        fatUnmount("usb1:/");
-        usb_mounted = fatMountSimple("usb1", &__io_usbstorage);
+        fatUnmount("usb:/");
+        usb_mounted = fatMountSimple("usb", &__io_usbstorage);
         if (!usb_mounted) usleep(500000);
     }
     if (!sd_mounted && !usb_mounted)
         wii_fatal(T("Could not mount SD or USB storage. Check USB port, device and FAT32 format.",
                     "No se pudo montar SD ni USB. Comprueba el puerto, dispositivo y formato FAT32."));
-    printf("  SD: %s | USB (usb1:/): %s\n", sd_mounted ? "mounted" : "not found",
+    printf("  SD: %s | USB (usb:/): %s\n", sd_mounted ? "mounted" : "not found",
            usb_mounted ? "mounted" : "not found");
-    if (!goto_app_dir(argc > 0 ? argv[0] : NULL)) missing_table();
+    if (!goto_app_dir(argc > 0 ? argv[0] : NULL)) {
+        bool selected = false;
+        if (sd_mounted) selected = pick_assets("sd:/", "sd:/");
+        if (!selected && usb_mounted) selected = pick_assets("usb:/", "usb:/");
+        if (!selected) missing_table();
+    }
     lang_es = -1;   /* relee lang.txt ahora que estamos en la carpeta de la app */
     mkdir("sm64", 0777); mkdir("extracted", 0777); mkdir("saves", 0777);
     load_table();
