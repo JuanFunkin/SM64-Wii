@@ -175,10 +175,10 @@ index cfac1e8..6c8a4eb 100644
  
  .PHONY: all clean distclean default diff test load libultra
 diff --git a/README.md b/README.md
-index 49644e2..780b157 100644
+index 49644e2..084c4b9 100644
 --- a/README.md
 +++ b/README.md
-@@ -1,88 +1,138 @@
+@@ -1,88 +1,139 @@
 -# Super Mario 64 Port
 -
 -- This repo contains a full decompilation of Super Mario 64 (J), (U), (E), and (SH).
@@ -388,7 +388,8 @@ index 49644e2..780b157 100644
 +
 +## Debug log
 +
-+To help with bug reports, create an empty file named `debug.txt` next to `boot.dol`. The app then writes `log.txt` (render statistics and the draw calls of a few frames) in the same folder.
++The app writes a `log.txt` next to `boot.dol`... (render statistics, draw calls of a few frames, audio buffer status). Please attach it to bug reports.
++To disable it, create an empty file named `nolog.txt` in the same folder.
 +
 +## Known limitations
 +
@@ -1145,7 +1146,7 @@ index 15d7b94..02d17ab 100644
              case G_MTX:
  #ifdef F3DEX_GBI_2
 diff --git a/src/pc/pc_main.c b/src/pc/pc_main.c
-index 89aa1fa..4fa89f9 100644
+index 89aa1fa..19dd72a 100644
 --- a/src/pc/pc_main.c
 +++ b/src/pc/pc_main.c
 @@ -32,6 +32,10 @@
@@ -1159,32 +1160,36 @@ index 89aa1fa..4fa89f9 100644
  #define CONFIG_FILE "sm64config.txt"
  
  OSMesg gMainReceivedMesg;
-@@ -85,8 +89,14 @@ void produce_one_frame(void) {
+@@ -85,6 +89,20 @@ void produce_one_frame(void) {
      int samples_left = audio_api->buffered();
      u32 num_audio_samples = samples_left < audio_api->get_desired_buffered() ? SAMPLES_HIGH : SAMPLES_LOW;
      //printf("Audio samples: %d %u\n", samples_left, num_audio_samples);
 +#ifdef TARGET_WII
-+    s16 audio_buffer[SAMPLES_HIGH * 2 * 3];
-+    int num_bufs = samples_left < 1100 ? 3 : 2;   /* si la cola de audio se vacia, genera de mas */
++    {
++        /* Wii: el audio se genera segun lo que falta en la cola (tiempo real), no uno fijo por cuadro:
++           si el video se atrasa, se generan mas bloques para que el sonido no se corte. */
++        s16 audio_buffer[SAMPLES_HIGH * 2];
++        int target = audio_api->get_desired_buffered();
++        int made = 0;
++        while (made < 6 && audio_api->buffered() < target) {
++            create_next_audio_buffer(audio_buffer, 528);
++            audio_api->play((u8 *)audio_buffer, 528 * 4);
++            made++;
++        }
++    }
 +#else
      s16 audio_buffer[SAMPLES_HIGH * 2 * 2];
--    for (int i = 0; i < 2; i++) {
-+    int num_bufs = 2;
-+#endif
-+    for (int i = 0; i < num_bufs; i++) {
+     for (int i = 0; i < 2; i++) {
          /*if (audio_cnt-- == 0) {
-             audio_cnt = 2;
-         }
-@@ -94,7 +104,7 @@ void produce_one_frame(void) {
-         create_next_audio_buffer(audio_buffer + i * (num_audio_samples * 2), num_audio_samples);
+@@ -95,6 +113,7 @@ void produce_one_frame(void) {
      }
      //printf("Audio samples before submitting: %d\n", audio_api->buffered());
--    audio_api->play((u8 *)audio_buffer, 2 * num_audio_samples * 4);
-+    audio_api->play((u8 *)audio_buffer, num_bufs * num_audio_samples * 4);
+     audio_api->play((u8 *)audio_buffer, 2 * num_audio_samples * 4);
++#endif
      
      gfx_end_frame();
  }
-@@ -158,7 +168,10 @@ void main_func(void) {
+@@ -158,7 +177,10 @@ void main_func(void) {
      request_anim_frame(on_anim_frame);
  #endif
  
@@ -1196,7 +1201,7 @@ index 89aa1fa..4fa89f9 100644
      rendering_api = &gfx_direct3d12_api;
      wm_api = &gfx_dxgi_api;
  #elif defined(ENABLE_DX11)
-@@ -179,7 +192,9 @@ void main_func(void) {
+@@ -179,7 +201,9 @@ void main_func(void) {
      gfx_init(wm_api, rendering_api, "Super Mario 64 PC-Port", configFullscreen);
      
      wm_api->set_fullscreen_changed_callback(on_fullscreen_changed);
@@ -1206,7 +1211,7 @@ index 89aa1fa..4fa89f9 100644
      
  #if HAVE_WASAPI
      if (audio_api == NULL && audio_wasapi.init()) {
-@@ -200,6 +215,11 @@ void main_func(void) {
+@@ -200,6 +224,11 @@ void main_func(void) {
      if (audio_api == NULL && audio_sdl.init()) {
          audio_api = &audio_sdl;
      }
@@ -1218,7 +1223,7 @@ index 89aa1fa..4fa89f9 100644
  #endif
      if (audio_api == NULL) {
          audio_api = &audio_null;
-@@ -228,7 +248,7 @@ int WINAPI WinMain(UNUSED HINSTANCE hInstance, UNUSED HINSTANCE hPrevInstance, U
+@@ -228,7 +257,7 @@ int WINAPI WinMain(UNUSED HINSTANCE hInstance, UNUSED HINSTANCE hPrevInstance, U
      main_func();
      return 0;
  }
@@ -1402,10 +1407,10 @@ index 0000000..5672c29
 +#endif
 diff --git a/src/pc/wii/wii_audio.c b/src/pc/wii/wii_audio.c
 new file mode 100644
-index 0000000..b2d9c2b
+index 0000000..a076347
 --- /dev/null
 +++ b/src/pc/wii/wii_audio.c
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,78 @@
 +/* Audio Wii (AESND).  El juego produce PCM estereo s16 a 32 kHz; lo guardamos en un anillo y AESND lo consume. */
 +#include <gccore.h>
 +#include <aesndlib.h>
@@ -1423,6 +1428,7 @@ index 0000000..b2d9c2b
 +static int cur;
 +
 +static uint32_t fill(void) { return wr - rd; }
++static volatile uint32_t stat_under, stat_drop;
 +
 +static void voice_cb(AESNDPB *pb, uint32_t state) {
 +    if (state != VOICE_STATE_STREAM) return;
@@ -1437,6 +1443,7 @@ index 0000000..b2d9c2b
 +        rd += DMA_SAMPLES;
 +    } else {
 +        memset(out, 0, DMA_SAMPLES * 4);   /* sin datos suficientes: silencio, sin consumir (evita cortes a medias) */
++        stat_under++;
 +    }
 +    DCFlushRange(out, DMA_SAMPLES * 4);
 +    AESND_SetVoiceBuffer(pb, out, DMA_SAMPLES * 4);
@@ -1467,11 +1474,12 @@ index 0000000..b2d9c2b
 +static int wii_audio_buffered(void) { return (int) fill(); }
 +static int wii_audio_desired(void) { return 2200; }
 +int wii_audio_fill(void) { return (int) fill(); }
++void wii_audio_stats(unsigned *under, unsigned *drop) { *under = stat_under; *drop = stat_drop; }
 +
 +static void wii_audio_play(const uint8_t *buf, size_t len) {
 +    const int16_t *s = (const int16_t *) buf;
 +    size_t n = len / 4;
-+    if (fill() + n > RING_SAMPLES) return;          /* sin espacio: descarta */
++    if (fill() + n > RING_SAMPLES) { stat_drop++; return; }          /* sin espacio: descarta */
 +    for (size_t i = 0; i < n; i++) {
 +        uint32_t p = (wr + i) % RING_SAMPLES;
 +        ring[p * 2] = s[i * 2];
@@ -1483,10 +1491,10 @@ index 0000000..b2d9c2b
 +struct AudioAPI audio_wii = { wii_audio_init, wii_audio_buffered, wii_audio_desired, wii_audio_play };
 diff --git a/src/pc/wii/wii_gfx.c b/src/pc/wii/wii_gfx.c
 new file mode 100644
-index 0000000..b4737e9
+index 0000000..740a55a
 --- /dev/null
 +++ b/src/pc/wii/wii_gfx.c
-@@ -0,0 +1,570 @@
+@@ -0,0 +1,576 @@
 +/* Backend de video GX (Wii) para el sm64-port.
 + * gfx_pc.c entrega vertices ya transformados a espacio "clip" (x,y,z,w).  Aqui los pasamos a GX como
 + * (x, y, -w) con una proyeccion perspectiva personalizada (w' = -z) para que GX haga la division por w,
@@ -1581,17 +1589,21 @@ index 0000000..b4737e9
 +static unsigned dbg_n2d, dbg_n3d, dbg_ntex;
 +
 +static void dbg_open(void) {
-+    FILE *f = fopen("debug.txt", "rb");
-+    dbg_state = f != NULL;
-+    if (f) { fclose(f); dbg = fopen("log.txt", "w"); if (!dbg) dbg_state = 0; }
++    FILE *f = fopen("nolog.txt", "rb");      /* crea nolog.txt para desactivar el registro */
++    dbg_state = f == NULL;
++    if (f) fclose(f);
++    if (dbg_state) { dbg = fopen("log.txt", "w"); if (!dbg) dbg_state = 0; }
 +    if (dbg) fprintf(dbg, "debug log: logical %ux%u widescreen=%d\n", (unsigned) wii_logical_w, (unsigned) wii_logical_h, (int) wii_widescreen);
 +}
 +
 +static void dbg_end_frame(void) {
 +    if (dbg_state < 0) dbg_open();
 +    if (dbg_state <= 0) return;
-+    if ((dbg_frame % 60) == 0 && dbg_bytes < 300000)
-+        dbg_bytes += fprintf(dbg, "frame %u: draws=%u ortho=%u persp=%u verts=%u\n", dbg_frame, dbg_draws, dbg_ortho, dbg_persp, dbg_verts);
++    if ((dbg_frame % 60) == 0 && dbg_bytes < 700000) {
++        unsigned under, drop;
++        wii_audio_stats(&under, &drop);
++        dbg_bytes += fprintf(dbg, "frame %u: draws=%u 2D=%u 3D=%u verts=%u | audio fill=%d underruns=%u drops=%u\n", dbg_frame, dbg_draws, dbg_ortho, dbg_persp, dbg_verts, wii_audio_fill(), under, drop);
++    }
 +    dbg_draws = dbg_ortho = dbg_persp = dbg_verts = 0;
 +    dbg_frame++;
 +    dbg_verbose = (dbg_frame % 300) < 2;      /* 2 cuadros seguidos cada 10 s: detalle de cada dibujo */
@@ -1599,6 +1611,7 @@ index 0000000..b4737e9
 +    if (dbg_frame % 120 == 0) fflush(dbg);
 +}
 +
++static bool tex_dirty;
 +#define MAX_GARBAGE 4096
 +static void *garbage[MAX_GARBAGE];
 +static int num_garbage;
@@ -1636,8 +1649,8 @@ index 0000000..b4737e9
 +        }
 +    }
 +    DCFlushRange(t->data, size);
-+    GX_InvalidateTexAll();
-+    if (dbg_state > 0 && dbg_ntex < 700 && dbg_bytes < 300000) {
++    tex_dirty = true;
++    if (dbg_state > 0 && dbg_ntex < 1800 && dbg_bytes < 700000) {
 +        unsigned long asum = 0, csum = 0;
 +        for (int i = 0; i < w * h; i++) { asum += rgba[i * 4 + 3]; csum += rgba[i * 4] + rgba[i * 4 + 1] + rgba[i * 4 + 2]; }
 +        dbg_bytes += fprintf(dbg, " tex id=%u %dx%d alpha_sum=%lu rgb_sum=%lu\n", (unsigned) cur_tex[cur_tile], w, h, asum, csum);
@@ -1921,11 +1934,12 @@ index 0000000..b4737e9
 +            for (int c = 0; c < comps; c++)
 +                if (buf[i * nf + p->off_in[k] + c] != buf[p->off_in[k] + c]) { varying[k] = true; break; }
 +
++    if (tex_dirty) { GX_InvalidateTexAll(); tex_dirty = false; }
 +    struct DrawCfg cfg;
 +    setup_draw(p, buf, varying, &cfg, cc->opt_texture_edge);
 +    if (dbg_state > 0) {
 +        dbg_draws++; dbg_verts += (unsigned) nv; if (ortho) dbg_ortho++; else dbg_persp++;
-+        if ((dbg_verbose || (ortho ? dbg_n2d++ < 60 : dbg_n3d++ < 20)) && dbg_bytes < 300000)
++        if ((dbg_verbose || (ortho ? dbg_n2d++ < 60 : dbg_n3d++ < 20)) && dbg_bytes < 700000)
 +            dbg_bytes += fprintf(dbg, " draw %s nv=%u cc=%06x alpha=%d edge=%d fog=%d in=%d tex=%u/%u zt=%d zm=%d ua=%d p0=(%.3f %.3f %.3f %.3f)\n",
 +                ortho ? "2D" : "3D", (unsigned) nv, (unsigned) p->shader_id, cc->opt_alpha, cc->opt_texture_edge, cc->opt_fog,
 +                cc->num_inputs, cc->used_textures[0] ? (unsigned) cur_tex[0] : 0u, cc->used_textures[1] ? (unsigned) cur_tex[1] : 0u,
@@ -1934,7 +1948,8 @@ index 0000000..b4737e9
 +
 +    /* sin prueba de profundidad tampoco se escribe profundidad (como el RDP sin G_ZBUFFER) */
 +    GX_SetZMode(depth_test ? GX_TRUE : GX_FALSE, GX_LEQUAL, (depth_test && depth_mask) ? GX_TRUE : GX_FALSE);
-+    GX_SetCoPlanar(zmode_decal ? GX_ENABLE : GX_DISABLE);
++    GX_SetCoPlanar(GX_DISABLE);
++    const float bias = zmode_decal ? 0.9985f : 1.0f;   /* decal: un poco mas cerca, sin mover x/w ni y/w */
 +    load_projection();
 +
 +    GX_Begin(GX_TRIANGLES, GX_VTXFMT0, (u16) nv);
@@ -1950,7 +1965,7 @@ index 0000000..b4737e9
 +            float W = 100.0f + zc * 10.0f;
 +            GX_Position3f32(v[0] / w * W, v[1] / w * W, -W);
 +        } else {
-+            GX_Position3f32(v[0], v[1], -v[3]);
++            GX_Position3f32(v[0] * bias, v[1] * bias, -v[3] * bias);
 +        }
 +        if (cfg.chan0_in >= 0) {
 +            const float *c = v + p->off_in[cfg.chan0_in];
@@ -2004,7 +2019,6 @@ index 0000000..b4737e9
 +    GX_SetScissor(0, 0, 640, 480);
 +    GX_SetColorUpdate(GX_TRUE);
 +    GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
-+    GX_InvalidateTexAll();
 +}
 +static void rapi_end_frame(void) {}
 +static void rapi_finish_render(void) {}
@@ -2517,10 +2531,10 @@ index 0000000..dfa0efc
 +}
 diff --git a/src/pc/wii/wii_platform.h b/src/pc/wii/wii_platform.h
 new file mode 100644
-index 0000000..28e8b66
+index 0000000..5962a60
 --- /dev/null
 +++ b/src/pc/wii/wii_platform.h
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,32 @@
 +#ifndef WII_PLATFORM_H
 +#define WII_PLATFORM_H
 +/* Declaraciones compartidas de la capa Wii. Este header solo usa libogc / stdint
@@ -2541,6 +2555,7 @@ index 0000000..28e8b66
 +void wii_fatal(const char *fmt, ...);
 +bool wii_home_pressed(void);
 +int wii_player_connected(int idx);   /* 1 si hay mando para ese jugador (J1 siempre) */
++void wii_audio_stats(unsigned *under, unsigned *drop);
 +int wii_audio_fill(void);   /* muestras de audio en cola (0 si no hay audio) */
 +
 +/* Definidos en wii_gfx.c / wii_audio.c; los usa pc_main.c */
